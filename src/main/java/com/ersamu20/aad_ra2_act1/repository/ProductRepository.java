@@ -1,69 +1,60 @@
 package com.ersamu20.aad_ra2_act1.repository;
 
-import com.ersamu20.aad_ra2_act1.config.PostgresqlDriver;
 import com.ersamu20.aad_ra2_act1.model.Product;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Acceso a datos de la tabla "producto" con JDBC puro.
- * Mismo patrón que StoreRepository: PreparedStatement + try-with-resources + mapeo de ResultSet.
- * Diferencia: el precio es NUMERIC en la BD, así que se lee y escribe como BigDecimal.
+ * Acceso a datos de la tabla "producto" con Spring JDBC (JdbcTemplate).
+ * Mismo patrón que StoreRepository. Diferencia: el precio es NUMERIC en la BD,
+ * así que se lee como BigDecimal (decimales exactos, imprescindible con dinero).
  */
 @Repository
-@RequiredArgsConstructor
+@RequiredArgsConstructor    // Constructor con JdbcTemplate: Spring lo inyecta
 public class ProductRepository implements CrudRepository<Product, Long> {
 
-    private final PostgresqlDriver postgresqlDriver;
+    /** RowMapper: convierte UNA fila del ResultSet en un Product (JdbcTemplate hace el bucle). */
+    private static final RowMapper<Product> PRODUCT_ROW_MAPPER = (rs, rowNum) -> Product.builder()
+            .id(rs.getLong("id_producto"))
+            .sku(rs.getString("sku"))
+            .name(rs.getString("nombre"))
+            .price(rs.getBigDecimal("precio"))     // NUMERIC -> BigDecimal exacto
+            .build();
+
+    private final JdbcTemplate jdbcTemplate;
 
     @Override
     public Product create(Product product) {
-        // Validación previa: sin producto no hay nada que insertar (evita un NullPointerException al leer sus campos)
+        // Validación previa: sin producto no hay nada que insertar
         if (product == null) {
             throw new IllegalArgumentException("El producto a crear no puede ser null");
         }
 
+        // RETURNING devuelve el id generado en la misma sentencia
         String sql = """
                 INSERT INTO producto (sku, nombre, precio)
                 VALUES (?, ?, ?)
+                RETURNING id_producto
                 """;
 
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        Long generatedId = jdbcTemplate.queryForObject(
+                sql, Long.class, product.sku(), product.name(), product.price());
 
-            ps.setString(1, product.sku());
-            ps.setString(2, product.name());
-            ps.setBigDecimal(3, product.price());      // BigDecimal -> NUMERIC(10,2)
-            ps.executeUpdate();
-
-            try (ResultSet keys = ps.getGeneratedKeys()) {
-                if (keys.next()) {
-                    return Product.builder()
-                            .id(keys.getLong("id_producto"))
-                            .sku(product.sku())
-                            .name(product.name())
-                            .price(product.price())
-                            .build();
-                }
-            }
-            throw new RuntimeException("No se obtuvo el ID generado para el producto " + product.sku());
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error insertando el producto " + product.sku(), e);
-        }
+        return Product.builder()
+                .id(generatedId)
+                .sku(product.sku())
+                .name(product.name())
+                .price(product.price())
+                .build();
     }
 
     @Override
     public Product findById(Long id) {
-        // Sin id no puede existir ningún producto (y ps.setInt(1, id) fallaría con un Integer null)
+        // Sin id no puede existir ningún producto
         if (id == null) {
             return null;
         }
@@ -74,21 +65,9 @@ public class ProductRepository implements CrudRepository<Product, Long> {
                 WHERE id_producto = ?
                 """;
 
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setLong(1, id);
-
-            try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) {
-                    return mapRow(rs);
-                }
-            }
-            return null;   // no existe
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error consultando el producto con id " + id, e);
-        }
+        // query() devuelve lista (vacía si no existe); queryForObject lanzaría excepción
+        List<Product> products = jdbcTemplate.query(sql, PRODUCT_ROW_MAPPER, id);
+        return products.isEmpty() ? null : products.get(0);
     }
 
     @Override
@@ -99,20 +78,7 @@ public class ProductRepository implements CrudRepository<Product, Long> {
                 ORDER BY id_producto
                 """;
 
-        List<Product> products = new ArrayList<>();
-
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-
-            while (rs.next()) {
-                products.add(mapRow(rs));
-            }
-            return products;
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error obteniendo la lista de productos", e);
-        }
+        return jdbcTemplate.query(sql, PRODUCT_ROW_MAPPER);
     }
 
     @Override
@@ -128,52 +94,21 @@ public class ProductRepository implements CrudRepository<Product, Long> {
                 WHERE id_producto = ?
                 """;
 
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setString(1, product.sku());
-            ps.setString(2, product.name());
-            ps.setBigDecimal(3, product.price());
-            ps.setLong(4, product.id());
-
-            return ps.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error actualizando el producto con id " + product.id(), e);
-        }
+        return jdbcTemplate.update(sql,
+                product.sku(), product.name(), product.price(), product.id()) > 0;
     }
 
     /**
      * Borra un producto. Si ya aparece en alguna línea de detalle_venta, la BD lo impide
-     * (ON DELETE RESTRICT) y se lanza una excepción: no se puede borrar algo que tiene ventas.
+     * (ON DELETE RESTRICT) y Spring lanza DataIntegrityViolationException.
      */
     @Override
     public boolean delete(Long id) {
-        // Sin id no hay nada que borrar: se indica con false en vez de lanzar un NullPointerException
+        // Sin id no hay nada que borrar
         if (id == null) {
             return false;
         }
 
-        String sql = "DELETE FROM producto WHERE id_producto = ?";
-
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setLong(1, id);
-            return ps.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error borrando el producto con id " + id, e);
-        }
-    }
-
-    /** Convierte la fila actual del ResultSet en un Product. */
-    private Product mapRow(ResultSet rs) throws SQLException {
-        return Product.builder()
-                .id(rs.getLong("id_producto"))
-                .sku(rs.getString("sku"))
-                .name(rs.getString("nombre"))
-                .price(rs.getBigDecimal("precio"))     // NUMERIC -> BigDecimal exacto
-                .build();
+        return jdbcTemplate.update("DELETE FROM producto WHERE id_producto = ?", id) > 0;
     }
 }

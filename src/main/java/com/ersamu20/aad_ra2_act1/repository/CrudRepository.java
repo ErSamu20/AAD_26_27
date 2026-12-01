@@ -5,7 +5,7 @@ import java.util.List;
 /**
  * Contrato CRUD genérico para cualquier entidad.
  * T  = tipo de la entidad (Store, Product...)
- * ID = tipo de su clave primaria (Integer)
+ * ID = tipo de su clave primaria (Long)
  * Los tests fijan estas firmas: findById devuelve null (no Optional), update y delete devuelven boolean.
  */
 public interface CrudRepository<T, ID> {
