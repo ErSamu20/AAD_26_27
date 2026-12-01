@@ -1,6 +1,16 @@
 spring:
   application:
     name: aad_ra2_act1
+  datasource:
+    url: jdbc:postgresql://localhost:5432/aadtex_db?ssl=false&currentSchema=public
+    username: aadtex_user
+    password: aadtex_pass
+    driver-class-name: org.postgresql.Driver
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+      separator: "^^^ END OF SCRIPT ^^^"
 database:
   url: jdbc:postgresql://localhost:5432/aadtex_db?ssl=false&currentSchema=public
   username: aadtex_user
