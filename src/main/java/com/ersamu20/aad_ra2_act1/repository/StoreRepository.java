@@ -1,75 +1,66 @@
 package com.ersamu20.aad_ra2_act1.repository;
 
-import com.ersamu20.aad_ra2_act1.config.PostgresqlDriver;
 import com.ersamu20.aad_ra2_act1.model.Store;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Acceso a datos de la tabla "tienda" con JDBC puro.
- * Todas las consultas usan PreparedStatement: los valores viajan como parámetros (?),
- * nunca concatenados en el SQL, y por eso no es posible la inyección SQL.
+ * Acceso a datos de la tabla "tienda" con Spring JDBC (JdbcTemplate).
+ * JdbcTemplate se encarga de abrir y devolver la conexión del pool, preparar la sentencia, cerrar los
+ * recursos y traducir las SQLException a DataAccessException (excepciones no comprobadas).
+ * Los valores siguen viajando como parámetros (?), así que no hay inyección SQL.
  */
-@Repository                 // Spring la registra como bean para poder inyectarla
-@RequiredArgsConstructor    // Constructor con PostgresqlDriver (atributo final)
+@Repository
+@RequiredArgsConstructor    // Constructor con JdbcTemplate (atributo final): Spring lo inyecta
 public class StoreRepository implements CrudRepository<Store, Long> {
 
-    private final PostgresqlDriver postgresqlDriver;
+    /**
+     * RowMapper: convierte UNA fila del ResultSet en un Store. JdbcTemplate lo llama por cada fila
+     * y se encarga del bucle while (rs.next()) que antes escribíamos a mano.
+     */
+    private static final RowMapper<Store> STORE_ROW_MAPPER = (rs, rowNum) -> Store.builder()
+            .id(rs.getLong("id_tienda"))
+            .code(rs.getString("codigo"))
+            .name(rs.getString("nombre"))
+            .country(rs.getString("pais"))
+            .region(rs.getString("region"))
+            .build();
+
+    private final JdbcTemplate jdbcTemplate;
 
     @Override
     public Store create(Store store) {
-        // Validación previa: sin tienda no hay nada que insertar (evita un NullPointerException al leer sus campos)
+        // Validación previa: sin tienda no hay nada que insertar (evita un NullPointerException)
         if (store == null) {
             throw new IllegalArgumentException("La tienda a crear no puede ser null");
         }
 
-        // Text block ("""): SQL multilínea sin concatenar cadenas. No incluimos id_tienda: es SERIAL.
+        // INSERT ... RETURNING: PostgreSQL devuelve el id_tienda generado en la misma sentencia
         String sql = """
                 INSERT INTO tienda (codigo, nombre, pais, region)
                 VALUES (?, ?, ?, ?)
+                RETURNING id_tienda
                 """;
 
-        // try-with-resources: cierra automáticamente la conexión y el PreparedStatement
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+        Long generatedId = jdbcTemplate.queryForObject(
+                sql, Long.class, store.code(), store.name(), store.country(), store.region());
 
-            ps.setString(1, store.code());     // los índices de los ? empiezan en 1
-            ps.setString(2, store.name());
-            ps.setString(3, store.country());
-            ps.setString(4, store.region());
-            ps.executeUpdate();
-
-            // RETURN_GENERATED_KEYS: pedimos a la BD el id que acaba de generar
-            try (ResultSet keys = ps.getGeneratedKeys()) {
-                if (keys.next()) {
-                    return Store.builder()
-                            .id(keys.getLong("id_tienda"))
-                            .code(store.code())
-                            .name(store.name())
-                            .country(store.country())
-                            .region(store.region())
-                            .build();
-                }
-            }
-            throw new RuntimeException("No se obtuvo el ID generado para la tienda " + store.code());
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error insertando la tienda " + store.code(), e);
-        }
+        return Store.builder()
+                .id(generatedId)
+                .code(store.code())
+                .name(store.name())
+                .country(store.country())
+                .region(store.region())
+                .build();
     }
 
     @Override
     public Store findById(Long id) {
-        // Sin id no puede existir ninguna tienda. Además, ps.setLong(1, id) lanzaría NullPointerException
-        // al desempaquetar un Integer null.
+        // Sin id no puede existir ninguna tienda
         if (id == null) {
             return null;
         }
@@ -80,22 +71,10 @@ public class StoreRepository implements CrudRepository<Store, Long> {
                 WHERE id_tienda = ?
                 """;
 
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setLong(1, id);
-
-            try (ResultSet rs = ps.executeQuery()) {
-                // El cursor empieza ANTES de la primera fila: rs.next() avanza y dice si hay fila
-                if (rs.next()) {
-                    return mapRow(rs);
-                }
-            }
-            return null;   // no existe
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error consultando la tienda con id " + id, e);
-        }
+        // query() devuelve una lista (vacía si no hay fila). Usamos esto en vez de queryForObject,
+        // que lanzaría EmptyResultDataAccessException si la tienda no existe.
+        List<Store> stores = jdbcTemplate.query(sql, STORE_ROW_MAPPER, id);
+        return stores.isEmpty() ? null : stores.get(0);
     }
 
     @Override
@@ -106,20 +85,7 @@ public class StoreRepository implements CrudRepository<Store, Long> {
                 ORDER BY id_tienda
                 """;
 
-        List<Store> stores = new ArrayList<>();
-
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql);
-             ResultSet rs = ps.executeQuery()) {
-
-            while (rs.next()) {            // una vuelta por cada fila del resultado
-                stores.add(mapRow(rs));
-            }
-            return stores;
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error obteniendo la lista de tiendas", e);
-        }
+        return jdbcTemplate.query(sql, STORE_ROW_MAPPER);
     }
 
     @Override
@@ -135,51 +101,18 @@ public class StoreRepository implements CrudRepository<Store, Long> {
                 WHERE id_tienda = ?
                 """;
 
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setString(1, store.code());
-            ps.setString(2, store.name());
-            ps.setString(3, store.country());
-            ps.setString(4, store.region());
-            ps.setLong(5, store.id());
-
-            // executeUpdate devuelve el número de filas afectadas
-            return ps.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error actualizando la tienda con id " + store.id(), e);
-        }
+        // update() devuelve el número de filas afectadas
+        return jdbcTemplate.update(sql,
+                store.code(), store.name(), store.country(), store.region(), store.id()) > 0;
     }
 
     @Override
     public boolean delete(Long id) {
-        // Sin id no hay nada que borrar: se indica con false en vez de lanzar un NullPointerException
+        // Sin id no hay nada que borrar
         if (id == null) {
             return false;
         }
 
-        String sql = "DELETE FROM tienda WHERE id_tienda = ?";
-
-        try (Connection conn = postgresqlDriver.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-
-            ps.setLong(1, id);
-            return ps.executeUpdate() > 0;
-
-        } catch (SQLException e) {
-            throw new RuntimeException("Error borrando la tienda con id " + id, e);
-        }
-    }
-
-    /** Convierte la fila actual del ResultSet en un Store. Evita repetir código en findById y findAll. */
-    private Store mapRow(ResultSet rs) throws SQLException {
-        return Store.builder()
-                .id(rs.getLong("id_tienda"))
-                .code(rs.getString("codigo"))
-                .name(rs.getString("nombre"))
-                .country(rs.getString("pais"))
-                .region(rs.getString("region"))
-                .build();
+        return jdbcTemplate.update("DELETE FROM tienda WHERE id_tienda = ?", id) > 0;
     }
 }
