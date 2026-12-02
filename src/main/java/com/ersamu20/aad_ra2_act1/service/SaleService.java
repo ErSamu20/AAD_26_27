@@ -1,65 +1,65 @@
 package com.ersamu20.aad_ra2_act1.service;
 
-import com.ersamu20.aad_ra2_act1.config.PostgresqlDriver;
 import com.ersamu20.aad_ra2_act1.model.Sale;
 import com.ersamu20.aad_ra2_act1.model.SaleDetail;
 import com.ersamu20.aad_ra2_act1.repository.SaleRepository;
 import com.ersamu20.aad_ra2_act1.repository.StoreRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
 
 /**
- * Lógica de negocio de las ventas. Coordina la transacción: registrar una venta implica varias
- * escrituras (cabecera + líneas) que deben ocurrir TODAS o NINGUNA (atomicidad, la A de ACID).
+ * Lógica de negocio de las ventas. Registrar una venta implica varias escrituras (cabecera + líneas)
+ * que deben ocurrir TODAS o NINGUNA (atomicidad, la A de ACID). De eso se encarga @Transactional.
  */
 @Service
 @RequiredArgsConstructor
 public class SaleService {
 
-    private final PostgresqlDriver postgresqlDriver;
     private final StoreRepository storeRepository;
     private final SaleRepository saleRepository;
 
     /**
      * Registra una venta completa (cabecera + líneas) en una única transacción.
-     * Si algo falla, se deshace todo con rollback y se lanza SaleException.
+     *
+     * @Transactional: Spring envuelve este método en un proxy que, ANTES de ejecutarlo, abre la
+     * transacción (y vincula una conexión al hilo, que JdbcTemplate reutiliza en todos los repositorios),
+     * y DESPUÉS hace commit si terminó bien o rollback si salió una RuntimeException.
+     * Por eso ya no hay begin/commit/rollback manuales.
      */
+    @Transactional
     public Sale processSale(Long storeId, List<SaleDetail> details) {
-        // 1. Validaciones de los datos: se hacen ANTES de abrir la transacción, no cuesta nada fallar pronto
+        // 1. Validaciones de los datos: fallan rápido con SaleException (antes de escribir nada)
         validateSale(storeId, details);
         BigDecimal total = calculateTotal(details);
 
-        // 2. Iniciar la transacción manual (autocommit desactivado)
-        postgresqlDriver.beginTransaction();
         try {
-            // 3. Validar que la tienda existe
+            // 2. Validar que la tienda existe
             if (storeRepository.findById(storeId) == null) {
                 throw new SaleException("La tienda " + storeId + " no existe");
             }
 
-            // 4. Registrar la cabecera (aún sin confirmar)
+            // 3. Registrar la cabecera (aún sin confirmar: la transacción sigue abierta)
             Sale header = saleRepository.create(Sale.builder()
                     .storeId(storeId)
                     .total(total)
                     .build());
 
-            // 5. Insertar las líneas de detalle en lote; si alguna viola una FK o un CHECK, lanza excepción
+            // 4. Insertar las líneas de detalle en lote; si alguna viola una FK o un CHECK, lanza excepción
             saleRepository.createDetails(header.id(), details);
 
-            // 6. Todo correcto: confirmar
-            postgresqlDriver.commit();
+            // 5. Fin normal del método: Spring hace COMMIT
             return header;
 
+        } catch (SaleException e) {
+            throw e;                      // ya es una excepción de negocio con mensaje claro; Spring hace ROLLBACK
         } catch (RuntimeException e) {
-            // 7. Cualquier fallo: deshacer INMEDIATAMENTE, incluida la cabecera que ya se había insertado
-            postgresqlDriver.rollback();
-            if (e instanceof SaleException) {
-                throw e;                      // ya es una excepción de negocio con mensaje claro
-            }
+            // Fallo técnico (p. ej. violación de FK). Lo traducimos a SaleException.
+            // Al salir del método con una RuntimeException, Spring hace ROLLBACK de todo, cabecera incluida.
             throw new SaleException("No se pudo registrar la venta; se ha hecho rollback", e);
         }
     }
