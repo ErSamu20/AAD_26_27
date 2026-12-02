@@ -11,8 +11,3 @@ spring:
       mode: always
       schema-locations: classpath:schema.sql
       separator: "^^^ END OF SCRIPT ^^^"
-database:
-  url: jdbc:postgresql://localhost:5432/aadtex_db?ssl=false&currentSchema=public
-  username: aadtex_user
-  password: aadtex_pass
-  driver-class-name: org.postgresql.Driver

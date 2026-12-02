@@ -1,15 +1,12 @@
 package com.ersamu20.aad_ra2_act1.service;
 
-import com.ersamu20.aad_ra2_act1.config.PostgresqlDriver;
 import com.ersamu20.aad_ra2_act1.model.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.Statement;
+
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -22,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 public class AadTexServicesTest {
 
     @Autowired
-    private PostgresqlDriver postgresqlDriver;
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private StoreService storeService;
@@ -123,15 +120,10 @@ public class AadTexServicesTest {
 
         assertNotNull(sale.id(), "La venta debe haber sido persistida con ID asignado");
         assertEquals(0, new BigDecimal("170.00").compareTo(sale.total()), "El cálculo del total de la venta debe ser 170.00 €");
-        try (Connection conn = postgresqlDriver.getConnection();
-             // ADAPTADO: nombres de tabla/columna del DDL (el test original decía sale_details / sale_id)
-             PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM detalle_venta WHERE id_venta = ?")) {
-            ps.setLong(1, sale.id());
-            try (ResultSet rs = ps.executeQuery()) {
-                assertTrue(rs.next());
-                assertEquals(2, rs.getInt(1));
-            }
-        }
+        // Comprobamos directamente en la BD que se guardaron las 2 líneas de detalle de esta venta
+        Integer detailLines = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM detalle_venta WHERE id_venta = ?", Integer.class, sale.id());
+        assertEquals(2, detailLines);
     }
 
     @Test
@@ -170,15 +162,8 @@ public class AadTexServicesTest {
         assertTrue(totalFacturado.compareTo(BigDecimal.ZERO) > 0, "La función PL/pgSQL debe devolver el total acumulado de las ventas de la tienda");
     }
 
-    private int countSalesInDb() throws Exception {
-        try (Connection conn = postgresqlDriver.getConnection();
-             Statement st = conn.createStatement();
-             // ADAPTADO: tabla "venta" del DDL (el test original decía sales)
-             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM venta")) {
-            if (rs.next()) {
-                return rs.getInt(1);
-            }
-        }
-        return 0;
+    private int countSalesInDb() {
+        Integer count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM venta", Integer.class);
+        return count != null ? count : 0;
     }
 }

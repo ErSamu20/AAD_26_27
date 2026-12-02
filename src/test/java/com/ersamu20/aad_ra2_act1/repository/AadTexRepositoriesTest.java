@@ -1,6 +1,5 @@
 package com.ersamu20.aad_ra2_act1.repository;
 
-import com.ersamu20.aad_ra2_act1.config.PostgresqlDriver;
 import com.ersamu20.aad_ra2_act1.model.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
